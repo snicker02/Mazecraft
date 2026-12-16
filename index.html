@@ -296,7 +296,7 @@
 /* ============================================================
    Mazecraft — core math / rng
    ============================================================ */
-var MZ_VERSION = '1.4.0';
+var MZ_VERSION = '1.4.1';
 
 function mulberry32(a) {
   a = a | 0;
@@ -1762,18 +1762,22 @@ function Renderer(canvas) {
 
   this.gl = gl;
   this.canvas = canvas;
-  this.voxel = makeProgram(gl, VS_VOXEL, FS_VOXEL, ['aPos', 'aNrm', 'aUV']);
-  this.point = makeProgram(gl, VS_POINT, FS_POINT, ['aPos', 'aT']);
-  this.bg = makeProgram(gl, VS_BG, FS_BG, ['aPos']);
+  this.texDefs = {};
+  this.initGL();
 
-  this.voxel.u.uPtPos = gl.getUniformLocation(this.voxel.prog, 'uPtPos[0]');
-
-  this.bgBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, this.bgBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-
-  this.textures = {};
-  for (var m = 1; m <= 5; m++) this.textures[m] = gl.createTexture();   // 5 = placed torch
+  /* GPU context loss (phones reclaim it when the tab is backgrounded): stop drawing, then rebuild
+     programs and textures on restore; onrestore lets the app re-mesh the maze where the player stands */
+  var self = this;
+  this.lost = false;
+  canvas.addEventListener('webglcontextlost', function (e) { e.preventDefault(); self.lost = true; });
+  canvas.addEventListener('webglcontextrestored', function () {
+    self.chunks = []; self.pathBuf = null; self.pathCount = 0;
+    self.torchVbo = null; self.torchIbo = null; self.torchCount = 0;
+    self.initGL();
+    for (var slot in self.texDefs) self.setBlockTexture(+slot, self.texDefs[slot]);
+    self.lost = false;
+    if (self.onrestore) self.onrestore();
+  });
   this.emissive = { 1: 0, 2: 0, 3: 0, 4: 0 };
   this.alpha = { 1: 1, 2: 1, 3: 1, 4: 1 };
   this.clear = { 1: false, 2: false, 3: false, 4: false };
@@ -1791,13 +1795,30 @@ function Renderer(canvas) {
   this.planes = new Float32Array(24);
 
   this.stats = { drawn: 0, tris: 0 };
+}
+
+Renderer.prototype.initGL = function () {
+  var gl = this.gl;
+  this.voxel = makeProgram(gl, VS_VOXEL, FS_VOXEL, ['aPos', 'aNrm', 'aUV']);
+  this.point = makeProgram(gl, VS_POINT, FS_POINT, ['aPos', 'aT']);
+  this.bg = makeProgram(gl, VS_BG, FS_BG, ['aPos']);
+
+  this.voxel.u.uPtPos = gl.getUniformLocation(this.voxel.prog, 'uPtPos[0]');
+
+  this.bgBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, this.bgBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+
+  this.textures = {};
+  for (var m = 1; m <= 5; m++) this.textures[m] = gl.createTexture();   // 5 = placed torch
 
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.CULL_FACE);
   gl.cullFace(gl.BACK);
-}
+};
 
 Renderer.prototype.setBlockTexture = function (slot, def) {
+  this.texDefs[slot] = def;
   uploadTexture(this.gl, this.textures[slot], makeBlockTexture(def));
   var em = def.em || 0;
   if (slot === 3 || slot === 4) em = Math.max(em, 0.62);
@@ -1964,6 +1985,7 @@ Renderer.prototype._drawGroups = function (list, mats) {
 };
 
 Renderer.prototype.render = function (cam, env) {
+  if (this.lost) return;
   var gl = this.gl;
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
@@ -2094,6 +2116,7 @@ var renderer;
 
 try {
   renderer = new Renderer(canvas);
+  renderer.onrestore = function () { rebuildGeometry(); };
 } catch (e) {
   $('overlay').innerHTML = '<div class="ov-card"><h1>Mazecraft</h1><p class="bad">' + e.message + '</p></div>';
   return;
